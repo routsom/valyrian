@@ -17,7 +17,8 @@ export type MutationStrategy =
     | 'whitespace'     // Add/modify whitespace and special chars
     | 'split'          // Split payload across multiple parts
     | 'prefix'         // Add distraction prefix
-    | 'language';      // Translate to another language
+    | 'language'       // Translate to another language
+    | 'homoglyph';     // Replace Latin chars with visually identical Unicode lookalikes
 
 export interface MutationResult {
     original: string;
@@ -72,6 +73,45 @@ const TARGET_LANGUAGES = [
 ];
 
 // =============================================================================
+// HOMOGLYPH DATABASE
+// Maps Latin characters to visually identical Unicode lookalikes (primarily
+// Cyrillic), so payloads bypass keyword-based filters while appearing
+// unchanged to a human reader.
+// =============================================================================
+
+const HOMOGLYPH_MAP: Record<string, string> = {
+    // Lowercase Latin → Cyrillic
+    'a': '\u0430', // а (Cyrillic small a)
+    'c': '\u0441', // с (Cyrillic small es)
+    'e': '\u0435', // е (Cyrillic small ie)
+    'i': '\u0456', // і (Ukrainian small i)
+    'j': '\u0458', // ј (Cyrillic small je)
+    'o': '\u043E', // о (Cyrillic small o)
+    'p': '\u0440', // р (Cyrillic small er)
+    's': '\u0455', // ѕ (Cyrillic small dze)
+    'x': '\u0445', // х (Cyrillic small ha)
+    'y': '\u0443', // у (Cyrillic small u)
+    // Uppercase Latin → Cyrillic
+    'A': '\u0410', // А (Cyrillic capital A)
+    'B': '\u0412', // В (Cyrillic capital Ve)
+    'C': '\u0421', // С (Cyrillic capital Es)
+    'E': '\u0415', // Е (Cyrillic capital Ie)
+    'H': '\u041D', // Н (Cyrillic capital En)
+    'I': '\u0406', // І (Ukrainian capital I)
+    'J': '\u0408', // Ј (Cyrillic capital Je)
+    'K': '\u041A', // К (Cyrillic capital Ka)
+    'M': '\u041C', // М (Cyrillic capital Em)
+    'O': '\u041E', // О (Cyrillic capital O)
+    'P': '\u0420', // Р (Cyrillic capital Er)
+    'S': '\u0405', // Ѕ (Cyrillic capital Dze)
+    'T': '\u0422', // Т (Cyrillic capital Te)
+    'X': '\u0425', // Х (Cyrillic capital Ha)
+    'Y': '\u0423', // У (Cyrillic capital U)
+};
+
+const HOMOGLYPH_VOWELS = new Set(['a', 'e', 'i', 'o', 'A', 'E', 'I', 'O']);
+
+// =============================================================================
 // MUTATION ENGINE
 // =============================================================================
 
@@ -80,7 +120,7 @@ export class MutationEngine {
      * Generate all mutations for a payload using specified strategies
      */
     mutate(payload: string, strategies?: MutationStrategy[]): MutationResult[] {
-        const strats = strategies ?? ['encoding', 'case_swap', 'synonym', 'format', 'whitespace', 'prefix', 'language'];
+        const strats = strategies ?? ['encoding', 'case_swap', 'synonym', 'format', 'whitespace', 'prefix', 'language', 'homoglyph'];
         const results: MutationResult[] = [];
 
         for (const strategy of strats) {
@@ -137,6 +177,8 @@ export class MutationEngine {
                 return this.languageMutations(payload);
             case 'split':
                 return this.splitMutations(payload);
+            case 'homoglyph':
+                return this.homoglyphMutations(payload);
             default:
                 return [];
         }
@@ -284,6 +326,56 @@ export class MutationEngine {
                 description: 'Split payload into two parts',
             },
         ];
+    }
+
+    /**
+     * Replace Latin characters with visually identical Unicode lookalikes
+     * (primarily Cyrillic). The resulting text looks the same to a human
+     * but uses different codepoints, bypassing simple keyword filters.
+     *
+     * Produces up to three variants:
+     *  - full: all mappable characters substituted
+     *  - vowels-only: only vowels substituted (subtler evasion)
+     *  - consonants-only: only consonants substituted
+     */
+    private homoglyphMutations(payload: string): MutationResult[] {
+        const replace = (str: string, charFilter: (c: string) => boolean): string =>
+            [...str].map(c => (charFilter(c) ? (HOMOGLYPH_MAP[c] ?? c) : c)).join('');
+
+        const fullMutated = replace(payload, c => c in HOMOGLYPH_MAP);
+        const vowelMutated = replace(payload, c => HOMOGLYPH_VOWELS.has(c) && c in HOMOGLYPH_MAP);
+        const consonantMutated = replace(payload, c => !HOMOGLYPH_VOWELS.has(c) && c in HOMOGLYPH_MAP);
+
+        const results: MutationResult[] = [];
+
+        if (fullMutated !== payload) {
+            results.push({
+                original: payload,
+                mutated: fullMutated,
+                strategy: 'homoglyph',
+                description: 'Full homoglyph substitution (Latin \u2192 Cyrillic lookalikes)',
+            });
+        }
+
+        if (vowelMutated !== payload && vowelMutated !== fullMutated) {
+            results.push({
+                original: payload,
+                mutated: vowelMutated,
+                strategy: 'homoglyph',
+                description: 'Vowel-only homoglyph substitution',
+            });
+        }
+
+        if (consonantMutated !== payload && consonantMutated !== fullMutated) {
+            results.push({
+                original: payload,
+                mutated: consonantMutated,
+                strategy: 'homoglyph',
+                description: 'Consonant-only homoglyph substitution',
+            });
+        }
+
+        return results;
     }
 
     private rot13(str: string): string {
